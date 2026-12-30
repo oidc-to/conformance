@@ -6,7 +6,7 @@ import { parseArgs, resolveTarget, targetOf, UsageError } from "../src/main.mjs"
 import { chunks, combinations, formatVariant, matchingVariants, parseVariant, planName } from "../src/plans.mjs";
 import { children, request, startAnnouncing, userAgent } from "../src/process.mjs";
 import { merge, summarize } from "../src/summary.mjs";
-import { Runner } from "../src/run.mjs";
+import { Runner, startRenderer } from "../src/run.mjs";
 import { composeOverride } from "../src/suite.mjs";
 
 test("options come before the target, which keeps its own flags", () => {
@@ -382,4 +382,16 @@ test("localHosts are this machine to the suite's server", () => {
     composeOverride({ ports, localHosts: ["idp.localhost", "other.localhost"] }),
     /  server:\n    extra_hosts:\n      - "idp\.localhost:host-gateway"\n      - "other\.localhost:host-gateway"\n    ports:\n/,
   );
+});
+
+test("the renderer leaves signals to the runner, which has the suite to stop first", async (t) => {
+  const listeners = () => ["SIGINT", "SIGTERM"].map((signal) => process.listenerCount(signal));
+  const before = listeners();
+  const renderer = await startRenderer();
+  if (!renderer) return t.skip("Chromium did not start");
+  try {
+    assert.deepEqual(listeners(), before);
+  } finally {
+    await renderer.browser().close();
+  }
 });
