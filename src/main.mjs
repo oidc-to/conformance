@@ -1,7 +1,7 @@
 import { outro } from "@clack/prompts";
 import { appendFileSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { Clients, loadConfig, writeSuiteConfig } from "./config.mjs";
+import { Clients, loadConfig, suiteDocuments, writeSuiteConfig } from "./config.mjs";
 import {
   Cancelled,
   chooseModules,
@@ -205,7 +205,11 @@ async function runCommand(args) {
   lock();
   rmSync(resultsDir, { recursive: true, force: true });
   mkdirSync(resultsDir, { recursive: true });
-  await suite.open({ publish: true });
+  await suite.open({
+    publish: true,
+    servesDocuments: Boolean(config.documents),
+    localHosts: config.localHosts,
+  });
   const booted = suite.boot();
   // Prompts would be drawn over the suite's output.
   if (interactive) await booted;
@@ -235,6 +239,9 @@ async function runCommand(args) {
       const res = await request(`${issuer}/.well-known/openid-configuration`);
       return res.ok && res.json();
     });
+
+    // Before any client is registered: an OP can ask for them then.
+    Object.assign(suite.documents, suiteDocuments({ config, issuer, suite: suite.url, discovery, remote }));
 
     renderer = await startRenderer();
     if (!config.browser) console.warn("The config has no browser tasks: every module waits for a person to sign in.");

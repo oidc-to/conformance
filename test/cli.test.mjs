@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Clients, suiteConfig } from "../src/config.mjs";
+import { Clients, suiteConfig, suiteDocuments } from "../src/config.mjs";
+import { serveDocuments } from "../src/documents.mjs";
 import { parseArgs, resolveTarget, targetOf, UsageError } from "../src/main.mjs";
 import { chunks, combinations, formatVariant, matchingVariants, parseVariant, planName } from "../src/plans.mjs";
 import { children, request, startAnnouncing, userAgent } from "../src/process.mjs";
 import { merge, summarize } from "../src/summary.mjs";
-import { Runner } from "../src/run.mjs";
+import { Runner, startRenderer } from "../src/run.mjs";
+import { composeOverride } from "../src/suite.mjs";
 
 test("options come before the target, which keeps its own flags", () => {
   assert.deepEqual(parseArgs(["--plan", "p", "npm", "run", "dev", "--", "--port", "1"]), {
@@ -324,4 +326,72 @@ test("the config's command is the target only when the command line gives none",
   assert.deepEqual(remotes, [false, false, true, false]);
   assert.deepEqual((await resolveTarget([], { command: ["npm", "run", "dev"] })).target, { command: ["npm", "run", "dev"] });
   await assert.rejects(resolveTarget([], {}), UsageError);
+});
+
+test("documents are served at the suite's address by path and query, and everything else is the suite's", async () => {
+  const { createServer } = await import("node:http");
+  const suite = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    res.writeHead(201, { "x-suite": "yes" }).end(`${req.method} ${req.url} ${req.headers["x-forwarded-proto"]} ${body}`);
+  });
+  await new Promise((resolve) => suite.listen(0, "127.0.0.1", resolve));
+  const documents = {};
+  const server = await serveDocuments(documents, suite.address().port);
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const path = "/.well-known/oauth-protected-resource/callback";
+    assert.equal((await fetch(`${base}${path}`)).status, 201);
+    documents[path] = { resource: "https://suite.example/callback" };
+    documents[`${path}?a=1`] = { resource: "https://suite.example/callback?a=1" };
+    for (const url of [path, `${path}?a=1`]) {
+      const res = await fetch(`${base}${url}`);
+      assert.equal(res.headers.get("content-type"), "application/json");
+      assert.deepEqual(await res.json(), documents[url]);
+    }
+    const posted = await fetch(`${base}/test/a/op?x=1`, {
+      method: "POST",
+      body: "form",
+      headers: { "x-forwarded-proto": "https" },
+    });
+    assert.equal(posted.status, 201);
+    assert.equal(posted.headers.get("x-suite"), "yes");
+    assert.equal(await posted.text(), "POST /test/a/op?x=1 https form");
+    suite.close();
+    suite.closeAllConnections();
+    assert.equal((await fetch(`${base}/api/runner/available`)).status, 502);
+  } finally {
+    server.close();
+    suite.close();
+  }
+});
+
+test("the config's documents know the issuer and the suite's callback", () => {
+  const run = { issuer: "https://op.example", suite: "https://suite.example", discovery: {}, remote: false };
+  const documents = ({ issuer, callback }) => ({ [new URL(callback).pathname]: { authorization_servers: [issuer] } });
+  assert.deepEqual(suiteDocuments({ config: { alias: "op", documents }, ...run }), {
+    "/test/a/op/callback": { authorization_servers: ["https://op.example"] },
+  });
+  assert.deepEqual(suiteDocuments({ config: {}, ...run }), {});
+});
+
+test("localHosts are this machine to the suite's server", () => {
+  const ports = { server: 1, nginx: 2 };
+  assert.doesNotMatch(composeOverride({ ports }), /extra_hosts/);
+  assert.match(
+    composeOverride({ ports, localHosts: ["idp.localhost", "other.localhost"] }),
+    /  server:\n    extra_hosts:\n      - "idp\.localhost:host-gateway"\n      - "other\.localhost:host-gateway"\n    ports:\n/,
+  );
+});
+
+test("the renderer leaves signals to the runner, which has the suite to stop first", async (t) => {
+  const listeners = () => ["SIGINT", "SIGTERM"].map((signal) => process.listenerCount(signal));
+  const before = listeners();
+  const renderer = await startRenderer();
+  if (!renderer) return t.skip("Chromium did not start");
+  try {
+    assert.deepEqual(listeners(), before);
+  } finally {
+    await renderer.browser().close();
+  }
 });

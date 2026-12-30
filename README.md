@@ -93,6 +93,20 @@ export default ({ remote }) => ({
   // override) win over these.
   extra: { ekyc: { userinfo: {}, verified_claims_request_list: [], expected_verified_claims: {} } },
 
+  // JSON to serve at the suite's public address, by path and query, for an OP that asks a client's
+  // site about itself. Here it's protected resource metadata (RFC 9728) for the redirect URI. They're
+  // there before any client is registered.
+  documents: ({ issuer, callback }) => ({
+    [`/.well-known/oauth-protected-resource${new URL(callback).pathname}`]: {
+      resource: callback,
+      authorization_servers: [issuer],
+    },
+  }),
+
+  // Host names that are this machine to the suite's browser, such as a stand-in identity provider's.
+  // What they name has to listen on every address, not only on 127.0.0.1.
+  localHosts: ["idp.localhost"],
+
   // oidcc-server-rotate-keys waits for the OP to rotate its signing key. This does it; the runner
   // then polls jwks_uri until it changes. Without it, the module is skipped.
   rotateKeys: remote ? undefined : async ({ issuer, discovery }) => {},
@@ -107,7 +121,7 @@ The context includes:
 | `discovery` | its `/.well-known/openid-configuration` |
 | `suite` | the suite's public base URL |
 | `alias`, `callback` | the alias and the suite's redirect URI for it |
-| `variant` | the variant this config is for |
+| `variant` | the variant this config is for (not in `documents`, which every variant shares) |
 | `remote` | the target was an issuer URL, not a command |
 | `placeholder` | add it to a `wait` command that should fill a screenshot slot with the page source when Chromium isn't available |
 | `name`, `method`, `secret`, `key`, `register` | in `client`: which client, its `token_endpoint_auth_method`, whether that method uses a secret, its private key, and `register(overrides)` for dynamic registration |

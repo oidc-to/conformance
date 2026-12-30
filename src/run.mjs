@@ -8,9 +8,11 @@ import { poll, request, step } from "./process.mjs";
 // Renders the pages the suite's browser was served, for REVIEW screenshot slots. Playwright's
 // Chromium, else an installed Chrome.
 export async function startRenderer() {
+  // Playwright's own handlers end this process before the suite's containers are stopped.
+  const options = { handleSIGINT: false, handleSIGTERM: false };
   return chromium
-    .launch()
-    .catch(() => chromium.launch({ channel: "chrome" }))
+    .launch(options)
+    .catch(() => chromium.launch({ ...options, channel: "chrome" }))
     .then((browser) => browser.newContext({ javaScriptEnabled: false }))
     .catch((error) => {
       console.error(`Screenshots fall back to page source; Chromium did not start: ${error.message}`);
