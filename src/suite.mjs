@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
+import { serveDocuments } from "./documents.mjs";
 import { alive, deadline, poll, request, run, step, tunnel } from "./process.mjs";
 
 export const tag = process.env.CONFORMANCE_IMAGE_TAG || "release-v5.3.3";
@@ -24,6 +25,25 @@ function freePort() {
   });
 }
 
+// The compose file over the suite's own. localHosts are this machine to the server, whose browser signs in.
+export function composeOverride({ ports, localHosts = [] }) {
+  const lines = [
+    "services:",
+    // Mongo's bind-mounted data dir fails to reopen on macOS; each run starts empty.
+    "  mongodb:",
+    "    volumes: !reset []",
+    // Fixed host ports would collide with another run's.
+    "  nginx:",
+    "    ports: !override",
+    `      - "127.0.0.1:${ports.nginx}:8443"`,
+    "  server:",
+    ...(localHosts.length ? ["    extra_hosts:", ...localHosts.map((host) => `      - "${host}:host-gateway"`)] : []),
+    "    ports:",
+    `      - "127.0.0.1:${ports.server}:8080"`,
+  ];
+  return `${lines.join("\n")}\n`;
+}
+
 export class Suite {
   constructor(work) {
     this.work = work;
@@ -31,6 +51,8 @@ export class Suite {
     this.venv = join(work, "venv");
     this.project = `oidc-conformance-${process.pid}-${randomBytes(3).toString("hex")}`;
     this.public = undefined;
+    // JSON to serve at the public address beside the suite, by path and query, when open is told to.
+    this.documents = {};
   }
 
   // The base URL the suite writes into everything it hosts and hands the OP.
@@ -88,13 +110,13 @@ export class Suite {
 
   // Starts the suite. With publish, it is on a public https address first, so the OP can fetch
   // the request_uri, sector_identifier_uri and jwks_uri documents it hosts.
-  async start({ publish }) {
-    await this.open({ publish });
+  async start(options) {
+    await this.open(options);
     return this.boot();
   }
 
   // Everything up to starting the containers, which need the suite's public address.
-  async open({ publish }) {
+  async open({ publish, servesDocuments = false, localHosts }) {
     await this.download();
     // The images arrive while the runner installs and the tunnel opens.
     this.pulled = this.images();
@@ -105,30 +127,23 @@ export class Suite {
     if (publish) {
       step("Opening the suite's tunnel…");
       // To the server itself: the tunnel marks its requests as https.
-      const origin = `http://localhost:${this.ports.server}`;
+      let port = this.ports.server;
+      if (servesDocuments) {
+        this.documentServer = await serveDocuments(this.documents, port);
+        ({ port } = this.documentServer.address());
+      }
+      const origin = `http://localhost:${port}`;
       ({ origin: this.public } = await deadline(tunnel(origin), "the suite's tunnel", 120));
       step(`Suite tunnel: ${this.public}`);
     }
     this.publish = publish;
+    this.localHosts = localHosts;
   }
 
   // Starts the containers once, resolving when the suite answers.
   boot() {
     this.booted ??= (async () => {
-      const override = [
-        "services:",
-        // Mongo's bind-mounted data dir fails to reopen on macOS; each run starts empty.
-        "  mongodb:",
-        "    volumes: !reset []",
-        // Fixed host ports would collide with another run's.
-        "  nginx:",
-        "    ports: !override",
-        `      - "127.0.0.1:${this.ports.nginx}:8443"`,
-        "  server:",
-        "    ports:",
-        `      - "127.0.0.1:${this.ports.server}:8080"`,
-      ];
-      writeFileSync(join(this.dir, "compose.override.yml"), `${override.join("\n")}\n`);
+      writeFileSync(join(this.dir, "compose.override.yml"), composeOverride(this));
       step("Waiting for the suite's images…");
       await this.pulled;
       step(`Starting the suite (docker compose -p ${this.project})…`);
@@ -161,6 +176,8 @@ export class Suite {
   }
 
   async stop() {
+    this.documentServer?.close();
+    this.documentServer?.closeAllConnections();
     await this.saving?.catch((error) => console.error(`The suite's images were not cached: ${error.message}`));
     if (!this.started) return;
     step("Stopping the suite…");

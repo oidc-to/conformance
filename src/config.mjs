@@ -84,17 +84,22 @@ export class Clients {
   }
 }
 
+// What every field of the config can know of the run.
+function runContext({ config, issuer, suite, discovery, remote }) {
+  const alias = config.alias ?? "conformance";
+  return { issuer, suite, alias, discovery, remote, callback: `${suite}/test/a/${alias}/callback` };
+}
+
+// The JSON documents to serve at the suite's public address, by path and query.
+export function suiteDocuments({ config, ...run }) {
+  return value(config.documents, runContext({ config, ...run })) ?? {};
+}
+
 // The suite's JSON config for one variant of a plan.
 export async function suiteConfig({ config, clients, issuer, suite, discovery, variant, remote, rendering }) {
-  const alias = config.alias ?? "conformance";
   const context = {
-    issuer,
-    suite,
-    alias,
-    discovery,
-    remote,
+    ...runContext({ config, issuer, suite, discovery, remote }),
     variant,
-    callback: `${suite}/test/a/${alias}/callback`,
     // Appended to a browser "wait" command, it fills a screenshot slot with the page source when
     // nothing renders screenshots.
     placeholder: rendering ? [] : ["update-image-placeholder-optional"],
@@ -115,7 +120,7 @@ export async function suiteConfig({ config, clients, issuer, suite, discovery, v
   return {
     // Other top-level suite config, like the eKYC plans' ekyc; the keys below win.
     ...value(config.extra, context),
-    alias,
+    alias: context.alias,
     description: value(config.description, context) ?? `${issuer}`,
     // server_metadata=static reads from here what discovery would have said.
     server: {
